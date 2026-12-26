@@ -1,3 +1,4 @@
+import { createHmac } from 'node:crypto';
 import { config } from './config.js';
 
 const T = {
@@ -44,8 +45,8 @@ export function createInvoice(user, orderId, pack) {
 export async function handleUpdate(update, db, call = api) {
   const pre = update.pre_checkout_query;
   if (pre) {
-    const o = db.order(pre.invoice_payload);
-    const ok = Boolean(o && o.status === 'pending' && o.user_id === pre.from.id
+    const o = await db.order(pre.invoice_payload);
+    const ok = Boolean(o && o.status === 'pending' && o.userId === pre.from.id
       && pre.currency === 'XTR' && pre.total_amount === o.stars);
     await call('answerPreCheckoutQuery', {
       pre_checkout_query_id: pre.id, ok, ...(ok ? {} : { error_message: pick(pre.from.language_code).stale }),
@@ -54,16 +55,16 @@ export async function handleUpdate(update, db, call = api) {
   }
   const msg = update.message;
   if (!msg?.from) return;
-  const t = pick(db.user(msg.from.id)?.lang || msg.from.language_code);
-  const say = (text, extra) => call('sendMessage', { chat_id: msg.chat.id, text, ...extra });
+  const t = pick((await db.user(msg.from.id))?.lang || msg.from.language_code);
+  // A failed reply (for example, the user blocked the bot) must not make Telegram resend the update.
+  const say = (text, extra) => call('sendMessage', { chat_id: msg.chat.id, text, ...extra }).catch((e) => console.error(e.message));
 
   if (msg.successful_payment) {
     const p = msg.successful_payment;
-    if (db.completeOrder(p.invoice_payload, p.telegram_payment_charge_id)) {
-      await say(t.paid(db.order(p.invoice_payload).credits));
-    }
+    const order = await db.completeOrder(p.invoice_payload, p.telegram_payment_charge_id);
+    if (order) await say(t.paid(order.credits));
   } else if (msg.refunded_payment) {
-    db.refundOrder(msg.refunded_payment.telegram_payment_charge_id);
+    await db.refundOrder(msg.refunded_payment.telegram_payment_charge_id);
   } else if (/^\/paysupport\b/.test(msg.text || '')) {
     await say(t.support(config.support));
   } else if (msg.chat.type === 'private') {
@@ -71,29 +72,17 @@ export async function handleUpdate(update, db, call = api) {
   }
 }
 
-export async function startBot(db) {
-  const me = await api('getMe');
-  await api('deleteWebhook');
-  await api('setChatMenuButton', { menu_button: { type: 'web_app', text: 'Ticket Hunter', web_app: { url: config.webAppUrl } } });
-  await api('setMyCommands', { commands: [{ command: 'start', description: 'Ticket Hunter' }, { command: 'paysupport', description: 'Toʻlov / Оплата / Payments' }] });
-  console.log(`Bot ishga tushdi: https://t.me/${me.username}`);
-  let offset = 0;
-  let tries = 0;
-  for (;;) {
-    try {
-      const updates = await api('getUpdates', { offset, timeout: 30, allowed_updates: ['message', 'pre_checkout_query'] }, 40_000);
-      for (const u of updates) {
-        try { await handleUpdate(u, db); } catch (e) {
-          // Retry a failed update a few times so that a payment is not lost to a brief outage.
-          if (++tries < 4) throw e;
-          console.error('Update tashlab ketildi', u.update_id, e.message);
-        }
-        tries = 0;
-        offset = u.update_id + 1;
-      }
-    } catch (e) {
-      console.error('[bot]', e.message);
-      await new Promise((r) => setTimeout(r, 3000));
-    }
-  }
+/** Telegram repeats this secret with every update, so nobody else can fake a payment message. */
+export const webhookSecret = (token = config.botToken) => createHmac('sha256', token).update('tickethunter webhook').digest('hex');
+
+/** Points the bot at the deployed site. Never takes over a bot that already works for another site. */
+export async function connectBot(call = api) {
+  const site = new URL(config.webAppUrl);
+  const info = await call('getWebhookInfo');
+  if (info.url && new URL(info.url).host !== site.host) throw new Error(`Bot boshqa saytga ulangan: ${new URL(info.url).host}`);
+  await call('setWebhook', {
+    url: `${site.origin}/api/bot`, secret_token: webhookSecret(), allowed_updates: ['message', 'pre_checkout_query'],
+  });
+  await call('setChatMenuButton', { menu_button: { type: 'web_app', text: 'Ticket Hunter', web_app: { url: site.origin } } });
+  await call('setMyCommands', { commands: [{ command: 'start', description: 'Ticket Hunter' }, { command: 'paysupport', description: 'Toʻlov / Оплата / Payments' }] });
 }

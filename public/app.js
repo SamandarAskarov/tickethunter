@@ -84,7 +84,7 @@ async function setLang(l) {
   if (user) try { user = (await call('/api/lang', { lang: l })).user; } catch { /* the choice still applies on this screen */ }
 }
 const top = (back) => h('header', { class: 'top' },
-  back ? h('button', { class: 'link', type: 'button', onclick: () => go('home') }, t().back) : h('span', { class: 'brand' }, 'Ticket Hunter'),
+  back ? h('button', { class: 'link', type: 'button', onclick: () => go('home') }, t().back) : h('span', { class: 'brand' }, h('img', { src: '/logo.svg', alt: '', width: 34, height: 34 }), 'Ticket Hunter'),
   h('div', { class: 'langs', role: 'group', 'aria-label': t().language },
     Object.entries(LANGS).map(([l, label]) => h('button', { type: 'button', 'aria-pressed': String(l === lang), onclick: () => setLang(l) }, label))));
 

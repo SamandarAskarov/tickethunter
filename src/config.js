@@ -11,11 +11,9 @@ const packages = (env.PACKAGES || '10:50,30:120,100:300').split(',').map((p) => 
 
 export const config = {
   botToken: env.BOT_TOKEN || '',
-  webAppUrl: env.WEB_APP_URL || '',
+  webAppUrl: env.WEB_APP_URL || (env.VERCEL_PROJECT_PRODUCTION_URL ? `https://${env.VERCEL_PROJECT_PRODUCTION_URL}` : ''),
   support: env.SUPPORT_CONTACT || '',
-  host: env.HOST || '127.0.0.1',
   port: num(env.PORT, 3000),
-  dbPath: env.DB_PATH || 'data/ticket-hunter.db',
   freeSearches: num(env.FREE_SEARCHES, 5),
   packages,
   demo: (env.DEMO_MODE || 'true') === 'true',
@@ -30,5 +28,3 @@ export const config = {
   rail: { url: env.RAIL_API_URL || '', key: env.RAIL_API_KEY || '' },
   bus: { url: env.BUS_API_URL || '', key: env.BUS_API_KEY || '' },
 };
-// Without a bot token nobody can be authenticated, so the server is local-only (see server.js).
-export const devMode = !config.botToken;

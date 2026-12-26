@@ -5,6 +5,7 @@ import { parseQuery } from '../src/parse.js';
 import { cities } from '../src/cities.js';
 import { verifyInitData } from '../src/auth.js';
 import { openDb } from '../src/db.js';
+import { memoryKv } from '../src/kv.js';
 import { normalizeTrips } from '../src/providers/partner.js';
 import { localTime } from '../src/providers/flights.js';
 import { handleUpdate } from '../src/bot.js';
@@ -53,9 +54,9 @@ test('initData: accepts valid, rejects tampered, stale and foreign', () => {
 });
 
 test('payments: checks the order, credits once, refund takes back', async () => {
-  const db = openDb(':memory:', 5);
-  db.register(7, 'A', 'uz');
-  const id = db.createOrder(7, { credits: 10, stars: 50 });
+  const db = openDb(memoryKv(), 5);
+  await db.register(7, 'A', 'uz');
+  const id = await db.createOrder(7, { credits: 10, stars: 50 });
   const calls = [];
   const call = async (m, b) => { calls.push([m, b]); };
   const pre = (o) => handleUpdate({ pre_checkout_query: { id: 'x', from: { id: 7 }, currency: 'XTR', total_amount: 50, invoice_payload: id, ...o } }, db, call);
@@ -65,9 +66,12 @@ test('payments: checks the order, credits once, refund takes back', async () => 
   const paid = { message: { from: { id: 7 }, chat: { id: 7 }, successful_payment: { invoice_payload: id, telegram_payment_charge_id: 'c1' } } };
   await handleUpdate(paid, db, call);
   await handleUpdate(paid, db, call);
-  assert.equal(db.user(7).credits, 10);
+  assert.equal(calls.filter(([m]) => m === 'sendMessage').length, 1);
+  assert.equal((await db.user(7)).credits, 10);
   await handleUpdate({ message: { from: { id: 7 }, chat: { id: 7 }, refunded_payment: { telegram_payment_charge_id: 'c1' } } }, db, call);
-  assert.equal(db.user(7).credits, 0);
+  assert.equal((await db.user(7)).credits, 0);
+  await handleUpdate(paid, db, call);
+  assert.equal((await db.user(7)).credits, 0, 'a late duplicate does not undo the refund');
 });
 
 test('partner trips: sold-out trips dropped, malformed answers rejected', () => {

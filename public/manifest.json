@@ -1,0 +1,1 @@
+{ "name": "Ticket Hunter", "short_name": "Ticket Hunter", "start_url": "/", "display": "standalone", "background_color": "#e6eef1", "theme_color": "#0b6e74", "icons": [{ "src": "logo.png", "sizes": "512x512", "type": "image/png" }] }

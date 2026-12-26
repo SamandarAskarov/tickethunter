@@ -1,94 +1,89 @@
-import { DatabaseSync } from 'node:sqlite';
-import { mkdirSync } from 'node:fs';
-import { dirname } from 'node:path';
 import { randomUUID } from 'node:crypto';
 
-const CACHE_MS = 10 * 60 * 1000;
+// The Redis database is shared with other apps, so every key starts with "tkt:".
+const K = {
+  user: (id) => `tkt:u:${id}`,
+  paid: (id) => `tkt:u:${id}:paid`, // order id → searches bought
+  recent: (id) => `tkt:u:${id}:recent`,
+  busy: (id) => `tkt:u:${id}:busy`,
+  rate: (id) => `tkt:u:${id}:rate:${Math.floor(Date.now() / 60_000)}`,
+  search: (id, from, to, date) => `tkt:u:${id}:s:${from}:${to}:${date}`,
+  order: (id) => `tkt:o:${id}`,
+  charge: (id) => `tkt:charge:${id}`,
+};
+const CACHE_S = 600;
+const ORDER_S = 24 * 3600;
+const PER_MINUTE = 15;
+const object = (flat) => Object.fromEntries(Array.from({ length: flat.length / 2 }, (_, i) => [flat[i * 2], flat[i * 2 + 1]]));
+const sum = (values) => values.reduce((n, v) => n + Number(v), 0);
 
-export function openDb(path, freeLimit) {
-  if (path !== ':memory:') mkdirSync(dirname(path), { recursive: true });
-  const db = new DatabaseSync(path);
-  db.exec(`
-    PRAGMA journal_mode = WAL;
-    CREATE TABLE IF NOT EXISTS users (
-      id INTEGER PRIMARY KEY, name TEXT NOT NULL, lang TEXT NOT NULL,
-      free_used INTEGER NOT NULL DEFAULT 0, credits INTEGER NOT NULL DEFAULT 0,
-      created_at INTEGER NOT NULL);
-    CREATE TABLE IF NOT EXISTS searches (
-      id INTEGER PRIMARY KEY, user_id INTEGER NOT NULL REFERENCES users(id),
-      from_id TEXT NOT NULL, to_id TEXT NOT NULL, date TEXT NOT NULL,
-      result TEXT NOT NULL, created_at INTEGER NOT NULL);
-    CREATE INDEX IF NOT EXISTS searches_user ON searches(user_id, created_at);
-    CREATE TABLE IF NOT EXISTS orders (
-      id TEXT PRIMARY KEY, user_id INTEGER NOT NULL REFERENCES users(id),
-      credits INTEGER NOT NULL, stars INTEGER NOT NULL,
-      status TEXT NOT NULL DEFAULT 'pending', charge_id TEXT UNIQUE, created_at INTEGER NOT NULL);
-  `);
-  const q = (sql) => db.prepare(sql);
-  const s = {
-    get: q('SELECT * FROM users WHERE id = ?'),
-    add: q('INSERT OR IGNORE INTO users (id, name, lang, created_at) VALUES (?, ?, ?, ?)'),
-    lang: q('UPDATE users SET lang = ? WHERE id = ?'),
-    takeFree: q('UPDATE users SET free_used = free_used + 1 WHERE id = ? AND free_used < ?'),
-    takePaid: q('UPDATE users SET credits = credits - 1 WHERE id = ? AND credits > 0'),
-    backFree: q('UPDATE users SET free_used = free_used - 1 WHERE id = ? AND free_used > 0'),
-    addCredits: q('UPDATE users SET credits = MAX(0, credits + ?) WHERE id = ?'),
-    save: q('INSERT INTO searches (user_id, from_id, to_id, date, result, created_at) VALUES (?, ?, ?, ?, ?, ?)'),
-    cached: q(`SELECT result FROM searches WHERE user_id = ? AND from_id = ? AND to_id = ? AND date = ?
-               AND created_at > ? ORDER BY created_at DESC LIMIT 1`),
-    recent: q(`SELECT from_id AS "from", to_id AS "to" FROM searches WHERE user_id = ?
-               GROUP BY from_id, to_id ORDER BY MAX(created_at) DESC LIMIT 3`),
-    newOrder: q('INSERT INTO orders (id, user_id, credits, stars, created_at) VALUES (?, ?, ?, ?, ?)'),
-    order: q('SELECT * FROM orders WHERE id = ?'),
-    paid: q(`UPDATE orders SET status = 'paid', charge_id = ? WHERE id = ? AND status = 'pending'`),
-    refunded: q(`UPDATE orders SET status = 'refunded' WHERE charge_id = ? AND status = 'paid' RETURNING *`),
-  };
-  const tx = (fn) => {
-    db.exec('BEGIN IMMEDIATE');
-    try { const r = fn(); db.exec('COMMIT'); return r; } catch (e) { db.exec('ROLLBACK'); throw e; }
-  };
-
-  return {
-    close: () => db.close(),
-    user(id) {
-      const u = s.get.get(id);
-      return u && {
-        id: u.id, name: u.name, lang: u.lang, credits: u.credits,
-        freeLeft: Math.max(0, freeLimit - u.free_used), recent: s.recent.all(id),
+export function openDb(kv, freeLimit) {
+  const db = {
+    async user(id) {
+      const [flat, paid, recent] = await kv([['HGETALL', K.user(id)], ['HVALS', K.paid(id)], ['LRANGE', K.recent(id), 0, 2]]);
+      const u = object(flat);
+      if (!u.name) return null;
+      return {
+        id, name: u.name, lang: u.lang,
+        credits: Math.max(0, sum(paid) - Number(u.spent || 0)),
+        freeLeft: Math.max(0, freeLimit - Number(u.free || 0)),
+        recent: recent.map((r) => { const [from, to] = r.split(':'); return { from, to }; }),
       };
     },
-    register: (id, name, lang) => s.add.run(id, name, lang, Date.now()),
-    setLang: (id, lang) => s.lang.run(lang, id),
-    /** Takes one search. Returns 'free', 'paid', or null when nothing is left. */
-    take(id) {
-      if (s.takeFree.run(id, freeLimit).changes) return 'free';
-      if (s.takePaid.run(id).changes) return 'paid';
+    register: (id, name, lang) => kv([
+      ['HSETNX', K.user(id), 'lang', lang], ['HSETNX', K.user(id), 'at', Date.now()], ['HSETNX', K.user(id), 'name', name],
+    ]),
+    setLang: (id, lang) => kv([['HSET', K.user(id), 'lang', lang]]),
+    async tooMany(id) {
+      const [n] = await kv([['INCR', K.rate(id)], ['EXPIRE', K.rate(id), 120]]);
+      return n > PER_MINUTE;
+    },
+    lock: async (id) => (await kv([['SET', K.busy(id), 1, 'NX', 'EX', 30]]))[0] === 'OK',
+    unlock: (id) => kv([['DEL', K.busy(id)]]),
+    /** Takes one search. Returns 'free', 'spent', or null when nothing is left. */
+    async take(id) {
+      const [free] = await kv([['HINCRBY', K.user(id), 'free', 1]]);
+      if (free <= freeLimit) return 'free';
+      const [, spent, paid] = await kv([['HINCRBY', K.user(id), 'free', -1], ['HINCRBY', K.user(id), 'spent', 1], ['HVALS', K.paid(id)]]);
+      if (spent <= sum(paid)) return 'spent';
+      await db.giveBack(id, 'spent');
       return null;
     },
-    giveBack: (id, kind) => (kind === 'free' ? s.backFree.run(id) : s.addCredits.run(1, id)),
-    cached(id, from, to, date) {
-      const r = s.cached.get(id, from, to, date, Date.now() - CACHE_MS);
-      return r ? JSON.parse(r.result) : null;
+    giveBack: (id, kind) => kv([['HINCRBY', K.user(id), kind, -1]]),
+    async cached(id, from, to, date) {
+      const [text] = await kv([['GET', K.search(id, from, to, date)]]);
+      return text ? JSON.parse(text) : null;
     },
-    saveSearch: (id, from, to, date, result) =>
-      s.save.run(id, from, to, date, JSON.stringify(result), Date.now()),
-    createOrder(userId, pack) {
+    saveSearch: (id, from, to, date, result) => kv([
+      ['SET', K.search(id, from, to, date), JSON.stringify(result), 'EX', CACHE_S],
+      ['LREM', K.recent(id), 0, `${from}:${to}`], ['LPUSH', K.recent(id), `${from}:${to}`], ['LTRIM', K.recent(id), 0, 2],
+    ]),
+    async createOrder(userId, pack) {
       const id = randomUUID();
-      s.newOrder.run(id, userId, pack.credits, pack.stars, Date.now());
+      await kv([['HSET', K.order(id), 'user', userId, 'credits', pack.credits, 'stars', pack.stars, 'status', 'pending'], ['EXPIRE', K.order(id), ORDER_S]]);
       return id;
     },
-    order: (id) => s.order.get(id),
-    /** Idempotent: Telegram may deliver the same payment twice, credits are added once. */
-    completeOrder: (id, chargeId) => tx(() => {
-      const o = s.order.get(id);
-      if (!o || !s.paid.run(chargeId, id).changes) return false;
-      s.addCredits.run(o.credits, o.user_id);
-      return true;
-    }),
-    refundOrder: (chargeId) => tx(() => {
-      const o = s.refunded.get(chargeId);
-      if (o) s.addCredits.run(-o.credits, o.user_id);
+    async order(id) {
+      const [flat] = await kv([['HGETALL', K.order(id)]]);
+      const o = object(flat);
+      return o.user ? { userId: Number(o.user), credits: Number(o.credits), stars: Number(o.stars), status: o.status } : null;
+    },
+    /** Idempotent: searches are stored per order, so a payment delivered twice counts once. */
+    async completeOrder(id, chargeId) {
+      const o = await db.order(id);
+      if (!o) return null;
+      const [added] = await kv([
+        ['HSETNX', K.paid(o.userId), id, o.credits], ['HSETNX', K.order(id), 'charge', chargeId], ['HSET', K.order(id), 'status', 'paid'],
+        ['PERSIST', K.order(id)], ['SET', K.charge(chargeId), id],
+      ]);
+      return added ? o : null;
+    },
+    async refundOrder(chargeId) {
+      const [id] = await kv([['GET', K.charge(chargeId)]]);
+      const o = id && await db.order(id);
+      if (o) await kv([['HSET', K.paid(o.userId), id, 0], ['HSET', K.order(id), 'status', 'refunded']]);
       return Boolean(o);
-    }),
+    },
   };
+  return db;
 }

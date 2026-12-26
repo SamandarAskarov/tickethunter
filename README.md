@@ -3,32 +3,31 @@
 Poyezd, avtobus, samolyot va taksi narxlarini solishtiradigan Telegram Mini App (oʻzbek, rus, ingliz).
 Node.js 24+ kerak, boshqa kutubxona oʻrnatilmaydi.
 
+Tuzilishi Fincon, Trejor va Ovqatcha bilan bir xil: Vercel funksiyasi, umumiy Upstash Redis (kalitlar `tkt:` bilan boshlanadi), bot webhook orqali.
+
 ## Kompyuterda sinash
 
 ```powershell
 npm start
 ```
 
-http://localhost:3000 ni oching. `BOT_TOKEN` boʻlmaganda ilova faqat shu kompyuterda ochiladi, toʻlov ham sinov uchun (pul yechilmaydi).
+http://localhost:3000 ni oching. Bu sinov rejimi: tayyor sinov foydalanuvchisi, pul yechilmaydi, server oʻchsa maʼlumotlar ham oʻchadi.
 Testlar: `npm test`
 
-## Telegramda sinash
+## Joylash
 
-1. Telegramda [@BotFather](https://t.me/BotFather) ga `/newbot` yuboring va tokenni oling.
-2. HTTPS manzil oching (vaqtincha sinov uchun):
-   ```powershell
-   winget install Cloudflare.cloudflared
-   ```
-   ```powershell
-   cloudflared tunnel --url http://localhost:3000
-   ```
-   U `https://....trycloudflare.com` manzilini beradi. Har ishga tushirganda manzil yangilanadi.
-3. `.env.example` dan `.env` nusxa oling va `BOT_TOKEN`, `WEB_APP_URL`, `SUPPORT_CONTACT` ni toʻldiring.
-   Tokenni hech kimga yubormang.
-4. `npm start`, keyin botga `/start` yozing.
+`main` ga push qilinsa, Vercel oʻzi joylaydi. Sozlamalar Vercel → Settings → Environment Variables ichida:
+`BOT_TOKEN`, `WEB_APP_URL`, `SUPPORT_CONTACT`, `DEMO_MODE` va quyidagi manba kalitlari. Oʻzgartirgandan keyin qayta deploy qiling.
+Redis uchun: Vercel → Storage → Upstash Redis.
+
+Sayt manzili yoki token oʻzgarsa, `.env` ni ham yangilab, botni qayta ulang:
+
+```powershell
+npm run bot
+```
 
 Toʻlov Telegram Stars orqali. Telegram qoidasiga koʻra ilova ichida raqamli xizmat faqat Stars bilan sotiladi,
-shuning uchun Payme/Click qoʻshilmagan. Paket narxlari: `.env` dagi `PACKAGES`.
+shuning uchun Payme/Click qoʻshilmagan. Paket narxlari: `PACKAGES`.
 
 ## Maʼlumot manbalari
 

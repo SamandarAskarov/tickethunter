@@ -23,7 +23,8 @@ button:disabled { cursor: default; opacity: .6; }
 .small { font-size: 14px; }
 
 .top { display: flex; justify-content: space-between; align-items: center; margin-bottom: 28px; min-height: 40px; }
-.brand { font-weight: 800; letter-spacing: -0.01em; }
+.brand img { border-radius: 9px; }
+.brand { display: flex; align-items: center; gap: 10px; font-weight: 800; letter-spacing: -0.01em; }
 .langs { display: flex; }
 .langs button { min-width: 40px; min-height: 40px; color: var(--soft); font-size: 14px; border-radius: 8px; }
 .langs button[aria-pressed="true"] { color: var(--ink); font-weight: 600; text-decoration: underline; text-decoration-thickness: 2px; text-underline-offset: 5px; }
